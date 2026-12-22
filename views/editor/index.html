@@ -1,0 +1,95 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>嘉然日程编辑器</title>
+  <link rel="stylesheet" href="./style.css">
+  <script defer src="./app.js"></script>
+</head>
+<body>
+<svg width="0" height="0" class="defs" aria-hidden="true" xmlns="http://www.w3.org/2000/svg">
+  <symbol id="calendar" viewBox="0 0 24 24"><rect x="2" y="4" width="20" height="18" rx="3"/><path d="M7 2v4m10-4v4M2 9h20"/></symbol>
+  <symbol id="heart" viewBox="0 0 24 24"><use href="#calendar"/><path d="M12 18.7 8.8 15.6A2 2 0 0 1 12 13a2 2 0 0 1 3.2 2.6Z"/></symbol>
+  <symbol id="cloud" viewBox="0 0 24 24"><path d="M6 19a5 5 0 0 1-.5-10 6.6 6.6 0 0 1 13 1.5A4.25 4.25 0 1 1 18 19Z"/></symbol>
+  <symbol id="down" viewBox="0 0 24 24"><path d="M12 3v12m-5-5 5 5 5-5M3 15v5h18v-5"/></symbol>
+  <symbol id="send" viewBox="0 0 24 24"><path d="m2 10 20-8-8 20-3-9-9-3Zm9 3L22 2"/></symbol>
+  <symbol id="left" viewBox="0 0 24 24"><path d="m15 5-7 7 7 7"/></symbol>
+  <symbol id="right" viewBox="0 0 24 24"><path d="m9 5 7 7-7 7"/></symbol>
+  <symbol id="video" viewBox="0 0 24 24"><rect x="2" y="5" width="14" height="14" rx="3"/><path d="m16 10 6-4v12l-6-4"/></symbol>
+  <symbol id="plus" viewBox="0 0 24 24"><path d="M4 12h16M12 4v16"/></symbol>
+  <symbol id="trash" viewBox="0 0 24 24"><path d="M4 7h16M9 7V4h6v3M6 7l1 14h10l1-14M10 11v6m4-6v6"/></symbol>
+  <symbol id="bell" viewBox="0 0 24 24"><path d="M3 18h18l-2-4v-4a7 7 0 1 0-14 0v4Zm8 3h2"/></symbol>
+  <symbol id="refreshIcon" viewBox="0 0 24 24"><path d="M21 5v6h-6M20 10a8.6 8.6 0 1 0-2 8"/></symbol>
+  <symbol id="expand" viewBox="0 0 24 24"><path d="M3 9V3h6m6 0h6v6m0 6v6h-6m-6 0H3v-6"/></symbol>
+  <symbol id="close" viewBox="0 0 24 24"><path d="m5 5 14 14M19 5 5 19"/></symbol>
+</svg>
+<header>
+  <h1><svg><use href="#heart"/></svg>嘉然日程编辑器</h1>
+  <nav>
+    <button id="save"><svg><use href="#cloud"/></svg>保存草稿</button>
+    <button id="download" class="outline"><svg><use href="#down"/></svg>下载 PNG</button>
+    <button id="apply" class="primary"><svg><use href="#send"/></svg>应用到机器人</button>
+  </nav>
+</header>
+<main>
+  <aside>
+    <div class="week">
+      <svg><use href="#calendar"/></svg>
+      <button class="icon" id="prev" aria-label="上一周"><svg><use href="#left"/></svg></button>
+      <strong id="range"></strong>
+      <button class="icon" id="next" aria-label="下一周"><svg><use href="#right"/></svg></button>
+      <button id="today">回到本周</button>
+    </div>
+    <div id="days" role="group" aria-label="选择日期"></div>
+    <div class="heading">
+      <h2><svg><use href="#video"/></svg>直播场次</h2>
+      <button id="add"><svg><use href="#plus"/></svg>添加场次</button>
+    </div>
+    <section class="form">
+      <div id="events"></div>
+      <div class="fields" id="empty" hidden>
+        <label>便签样式<select id="style"><option value="">默认</option><option value="grid">粉色方格</option><option value="mint">薄荷活页</option><option value="ticket">紫色票根</option><option value="yellow">黄色便笺</option></select></label>
+        <label>便签标题<input id="label" maxlength="8" placeholder="暂无日程"></label>
+        <label class="block">便签内容<textarea id="note" rows="3" maxlength="36"></textarea></label>
+      </div>
+      <div class="fields bottom">
+        <label class="block" id="bannerRow">当天寄语<textarea id="banner" rows="2" maxlength="24" placeholder="留空自动生成"></textarea></label>
+        <label class="block"><span><svg><use href="#bell"/></svg>重要事项提醒</span><textarea id="notice" rows="2" maxlength="80" placeholder="留空自动显示下一场"></textarea></label>
+      </div>
+    </section>
+  </aside>
+  <section class="stage">
+    <div class="tools">
+      <h2><i id="dot"></i><span id="status" aria-live="polite">连接面板中</span></h2>
+      <button id="refresh"><svg><use href="#refreshIcon"/></svg>导入自动日程</button>
+      <button class="icon" id="zoom" aria-label="放大预览"><svg><use href="#expand"/></svg></button>
+    </div>
+    <div class="canvas"><img id="preview" alt="嘉然日程预览" hidden><p id="info">正在加载周表…</p></div>
+    <footer><span id="size"></span><span id="mode"></span><button id="reset" hidden>恢复自动</button></footer>
+  </section>
+</main>
+<template id="card">
+  <article>
+    <div class="summary">
+      <b></b><strong></strong>
+      <button class="icon delete" aria-label="删除场次"><svg><use href="#trash"/></svg></button>
+    </div>
+    <div class="fields">
+      <label>时间<input type="time" data-key="time" required></label>
+      <label>类型<select data-key="kind"><option value="solo">嘉然个人</option><option value="group">团体 / 双播</option><option value="interaction">互动</option></select></label>
+      <label>标题<input data-key="title" maxlength="100" placeholder="输入直播标题" required></label>
+      <div class="pair">
+        <label>标签<input data-key="tag" maxlength="4" list="tags"></label>
+        <label>直播间<input data-key="room" maxlength="20" list="rooms" placeholder="不显示"></label>
+      </div>
+    </div>
+  </article>
+</template>
+<datalist id="tags"><option>日常</option><option>突击</option><option>3D</option><option>2D</option><option>团播</option><option>周年</option><option>双人</option><option>翻牌</option><option>节目</option></datalist>
+<datalist id="rooms"><option>嘉然直播</option><option>嘉然直播间</option><option>乃琳直播间</option><option>贝拉直播间</option><option>心宜直播间</option><option>思诺直播间</option><option>多人联播</option></datalist>
+<dialog id="confirm" aria-labelledby="question"><h2 id="question"></h2><p id="description"></p><div class="actions"><button value="cancel">取消</button><button value="ok" class="primary">确认</button></div></dialog>
+<dialog id="large"><button aria-label="关闭预览" class="icon" id="closeZoom"><svg><use href="#close"/></svg></button><img alt="放大的周表"></dialog>
+<div id="toast" role="status" hidden></div>
+</body>
+</html>

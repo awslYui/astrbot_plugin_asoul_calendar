@@ -1,6 +1,11 @@
 name: "astrbot_plugin_zhijiang_calendar"
 display_name: "嘉然本周日程表"
-desc: "发送 /日程表 查看嘉然本周个人场、明确参与的联动和下一场提醒。"
-version: "3.0.0"
+desc: "嘉然个人场、团播及周年日程，支持在面板手动制作、预览和应用周表。"
+version: "3.1.0"
 author: "awslYui"
 repo: "https://github.com/awslYui/astrbot_plugin_asoul_calendar"
+views:
+  - name: editor
+    title: 嘉然日程编辑器
+    target: plugin_page
+    description: 手动制作周表、下载 PNG 或应用到日程表指令

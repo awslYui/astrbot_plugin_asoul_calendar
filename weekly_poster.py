@@ -1,7 +1,9 @@
 """嘉然周表。坐标按 1280 × 804 设计，实际以两倍分辨率输出。"""
 
 import os
+import re
 from datetime import datetime, timedelta
+from io import BytesIO
 from pathlib import Path
 from tempfile import NamedTemporaryFile
 
@@ -196,8 +198,10 @@ def date_line(img, ty, x, y, day, today):
         ty.text(d, x+248, y, "今天", 17, "#863552")
 
 
-def sticky_note(img, ty, x, y, index, past):
+def sticky_note(img, ty, x, y, index, past, options):
     style, quote = NOTES[index]
+    style = options.get("style") or style
+    quote = options.get("note") or quote
     colors = {
         "grid": ("#ffedf2", "#b33864", "#7f304e", 2),
         "mint": ("#e3f8ef", "#256a6b", "#2c5654", -2),
@@ -260,9 +264,9 @@ def sticky_note(img, ty, x, y, index, past):
         d.ellipse(box(16, 40, 40, 64), fill="#bf733e")
         d.ellipse(box(23, 34, 43, 55), fill=paper)
         d.polygon(box(36, 38, 37, 42, 41, 43, 37, 45, 36, 49, 35, 45, 31, 43, 35, 42), fill="#e09128")
-    label = "暂无记录" if past else "暂无日程"
+    label = options.get("label") or ("暂无记录" if past else "暂无日程")
     ty.text(d, 75 if style == "mint" else 53, 51, label, 16, accent, align="left")
-    lines = quote.splitlines()
+    lines = quote.splitlines() if "\n" in quote else ty.wrap(quote, 24, 222 if style == "mint" else 244, 3)
     for n, line in enumerate(lines):
         ty.text(d, center, 133 + (n-(len(lines)-1)/2)*32, line, 24, ink,
                 bold=1, limit=222 if style == "mint" else 244)
@@ -273,7 +277,8 @@ def sticky_note(img, ty, x, y, index, past):
 def live_card(img, ty, x, y, event, compact):
     h = 91 if compact else 162
     tag = event.get("tag") or "日常"
-    strip, body, ink, dots = ORANGE if tag == "翻牌" else PURPLE if is_group(event) else PINK
+    kind = event.get("kind") or event_kind(event)
+    strip, body, ink, dots = {"interaction": ORANGE, "group": PURPLE, "solo": PINK}[kind]
     card = layer(294, h)
     d = ImageDraw.Draw(card)
     d.rounded_rectangle(box(0, 0, 293, h-1), radius=11*S, fill=body)
@@ -291,21 +296,33 @@ def live_card(img, ty, x, y, event, compact):
     d.rounded_rectangle(box(16, cy-13, 70, cy+13), radius=13*S, fill=ink if hot else CREAM)
     ty.text(d, 43, cy, tag, 16, CREAM if hot else ink, limit=48)
     title = event.get("title") or "嘉然直播"
-    sub = "" if tag == "翻牌" else room_label(event)
+    sub = event.get("room", "" if kind == "interaction" else room_label(event))
     size = 22 if compact else 25
-    while size > (17 if compact else 20) and ty.font(size).getlength(title) > 192*S:
-        if ty.font(size).getlength(title) > 220*S and not compact:
-            break
-        size -= 1
-    lines = ty.wrap(title, size, 190, 2 if compact else 3)
+    # ICS 的节目名前缀放在单独一行，避免把「直播】」拆到下一行。
+    prefix = re.fullmatch(r"【([^】]{1,8})】\s*(.+)", title)
+    if prefix:
+        size = 17 if compact else 22
+        lines = [prefix[1], *ty.wrap(prefix[2], size, 190, 1 if compact else 2)]
+    else:
+        while size > (17 if compact else 20) and ty.font(size).getlength(title) > 192*S:
+            if ty.font(size).getlength(title) > 220*S and not compact:
+                break
+            size -= 1
+        lines = ty.wrap(title, size, 190, 2 if compact else 3)
     gap = size + 5
     mid = h/2 - ((12 if compact else 17) if sub else 0)
     for i, line in enumerate(lines):
         ty.text(d, 189, mid+(i-(len(lines)-1)/2)*gap, line, size, ink, bold=1)
     if sub:
         ty.text(d, 189, mid+(len(lines)-1)/2*gap + (25 if compact else 37),
-                sub, 16 if compact else 18, PLUM)
+                sub, 16 if compact else 18, PLUM, limit=185)
     with_shadow(img, card, x, y, blur=4)
+
+
+def event_kind(ev):
+    if ev.get("tag") == "翻牌":
+        return "interaction"
+    return "group" if is_group(ev) else "solo"
 
 
 def group_week(events, start):
@@ -325,28 +342,38 @@ def group_week(events, start):
     return days
 
 
-def render_week(events, now, font_path, path, cached=False):
+def render_week(events, now, font_path, path, cached=False, *, manual=None):
     start = now - timedelta(days=now.weekday())
-    days = group_week(events, start)
+    options = [{} for _ in range(7)]
+    if manual is None:
+        days = group_week(events, start)
+    else:
+        start = datetime.fromisoformat(manual["week"])
+        options = manual["days"]
+        days = []
+        for i, config in enumerate(options):
+            date = (start + timedelta(days=i)).date()
+            days.append([dict(ev, time=f"{date} {ev['time']}:00") for ev in config["events"]])
     heights = [ROW_HEIGHT + 97 * max(0, max(map(len, row))-2)
                for row in (days[:4], days[4:])]
     img = backdrop(154 + sum(heights), 107 + heights[0])
     ty = Type(font_path)
-    frame(img, ty, start, notice([ev for day in days for ev in day], now, cached))
+    message = (manual or {}).get("notice") or notice([ev for day in days for ev in day], now, cached)
+    frame(img, ty, start, message)
     for i, entries in enumerate(days):
         day = start + timedelta(days=i)
         x = 26 + (i % 4)*311.5
         top = 107 + (heights[0] if i >= 4 else 0)
         date_line(img, ty, x, top+37, day, day.date() == now.date())
         if not entries:
-            sticky_note(img, ty, x, top+74, i, day.date() < now.date())
+            sticky_note(img, ty, x, top+74, i, day.date() < now.date(), options[i])
             continue
         first = entries[0]
         if all(ev["time"] < now.strftime(TIME_FORMAT) for ev in entries):
             banner = "今日安排" if day.date() == now.date() else "本日回顾"
         elif len(entries) > 1:
             banner = f"今天有 {len(entries)} 场安排" if day.date() == now.date() else f"这天有 {len(entries)} 场安排"
-        elif is_group(first):
+        elif (first.get("kind") or event_kind(first)) == "group":
             banner = "和小伙伴们一起！"
         elif first.get("tag") == "突击":
             banner = "突击！嘉心糖集合"
@@ -355,10 +382,14 @@ def render_week(events, now, font_path, path, cached=False):
         ribbon = layer(294, 43)
         d = ImageDraw.Draw(ribbon)
         d.rounded_rectangle(box(0, 0, 293.5, 42), 9*S, fill=(51, 17, 38, 155))
-        ty.text(d, 147, 21, banner, 19, CREAM, limit=276)
+        ty.text(d, 147, 21, options[i].get("banner") or banner, 19, CREAM, limit=276)
         img.alpha_composite(ribbon, box(x, top+72))
         for k, ev in enumerate(entries):
             live_card(img, ty, x, top+121+97*k, ev, len(entries) > 1)
+    if path is None:
+        output = BytesIO()
+        img.convert("RGB").save(output, "PNG", compress_level=4)
+        return output.getvalue()
     # 同时有多位用户查询时，避免共用同一个临时文件。
     with NamedTemporaryFile(dir=Path(path).parent, suffix=".png", delete=False) as tmp:
         tmp_path = Path(tmp.name)

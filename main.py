@@ -10,10 +10,12 @@ from astrbot.api.event import AstrMessageEvent, filter
 from astrbot.api.star import Context, Star, register
 
 from .jiaran_schedule import BEIJING, TIME_FORMAT, is_jiaran, parse_ics
+from .editor_api import PLUGIN_NAME, register_editor
+from .manual import monday, read_state
 from .weekly_poster import render_week
 
 
-@register("zhijiang_calendar", "awslYui", "嘉然本周日程表", "3.0.0")
+@register(PLUGIN_NAME, "awslYui", "嘉然本周日程表", "3.1.0")
 class CalendarPlugin(Star):
     def __init__(self, context: Context):
         super().__init__(context)
@@ -44,13 +46,17 @@ class CalendarPlugin(Star):
         self._fetch_lock = asyncio.Lock()
         self._render_lock = asyncio.Lock()
         self._update_task = None
+        self._editor = None
 
     async def initialize(self):
         """启动缓存更新循环。"""
+        self._editor = register_editor(self)
         self._update_task = asyncio.create_task(self._update_loop())
 
     async def terminate(self):
         """插件卸载时停止后台任务。"""
+        if self._editor is not None:
+            self._editor.close()
         if self._update_task:
             self._update_task.cancel()
             with contextlib.suppress(asyncio.CancelledError):
@@ -78,13 +84,14 @@ class CalendarPlugin(Star):
             return None
         # 离线升级时同样忽略旧周次和其他成员。
         now = self._now_bj()
-        monday = (now - timedelta(days=now.weekday())).date().isoformat()
+        week = monday(now)
         return [
             ev for ev in data
             if isinstance(ev, dict)
             and all(isinstance(ev.get(k), str) for k in ("time", "uid"))
-            and all(isinstance(ev.get(k, ""), str) for k in ("name", "tag", "url", "title"))
-            and ev["time"] >= monday and is_jiaran(ev)
+            and all(isinstance(ev.get(k, ""), str) for k in
+                    ("name", "tag", "url", "title", "program", "category", "source_type"))
+            and ev["time"] >= week and is_jiaran(ev)
         ]
 
     def _merge_with_cache(self, fresh_events: list[dict]) -> list[dict]:
@@ -126,6 +133,18 @@ class CalendarPlugin(Star):
     @filter.command("日程表")
     async def cmd_weekly(self, event: AstrMessageEvent):
         """发送嘉然本周日程表。"""
+        path = Path(self.data_dir) / "schedule_weekly.png"
+        now = self._now_bj()
+        try:
+            active = read_state(self.data_dir, monday(now))["active"]
+        except (OSError, ValueError) as exc:
+            print(f"[zhijiang_calendar] 手动稿不可读，使用自动日历: {exc}")
+            active = None
+        if active is not None:
+            async with self._render_lock:
+                await asyncio.to_thread(render_week, [], now, self.font_path, path, manual=active)
+            yield event.image_result(str(path))
+            return
         events = await self._fetch_and_cache()
         cached = events is None
         if cached:
@@ -134,7 +153,6 @@ class CalendarPlugin(Star):
             yield event.plain_result("获取嘉然日程失败，请稍后重试。")
             return
 
-        path = Path(self.data_dir) / "schedule_weekly.png"
         async with self._render_lock:
             await asyncio.to_thread(render_week, events, self._now_bj(), self.font_path, path, cached)
         yield event.image_result(str(path))

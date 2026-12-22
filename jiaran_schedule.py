@@ -11,6 +11,33 @@ MEMBERS = {"嘉然": ROOM, "贝拉": "22632424", "乃琳": "22625027",
            "心宜": "30849777", "思诺": "30858592", "向晚": "22625025"}
 DIANA = re.compile(r"嘉然|\bdiana\b", re.I)
 GROUP = re.compile(r"团播|团体|全员|多人|双人|双播|联动|合播|A-?SOUL", re.I)
+TEAM = re.compile(r"团播|团体|全员|全团|团综|团庆|团周年|全体(?:成员|直播|节目)")
+BRAND = re.compile(r"A[\s-]?SOUL", re.I)
+ANNIVERSARY = re.compile(r"周年|anniversary", re.I)
+PERSONAL = re.compile(r"(?:嘉然|贝拉|乃琳|心宜|思诺|向晚|个人|单人)"
+                      r"(?:的|直播|出道|生日|纪念|\s|[0-9一二三四五六七八九十])*周年")
+ANNIVERSARY_TITLE = re.compile(r"^(?:出道)?[0-9一二三四五六七八九十]*周年|^anniversary", re.I)
+TEAM_SHOW = re.compile(r"周年|anniversary|纪念|演唱会|直播|节目|演出|团庆|团播", re.I)
+
+
+def team_event(event: dict) -> bool:
+    """节目可能只列承办人。成员个人周年、无关游戏周年不据此推断全团出演。"""
+    name = (event.get("name") or "").strip()
+    label = event.get("program", "").lstrip("【「 ")
+    title = event.get("title", "").lstrip("【「 ")
+    category = " ".join(event.get(k, "") for k in ("category", "source_type", "tag"))
+    if TEAM.search(category) or TEAM.search(name) or BRAND.search(name):
+        return True
+    if BRAND.search(category) or BRAND.fullmatch(label):
+        return True
+    for heading in (label, title):
+        if TEAM.match(heading) or (BRAND.match(heading) and TEAM_SHOW.search(heading)):
+            return True
+    if re.search(r"双人|双播|单人|个人", category) or PERSONAL.search(label) or PERSONAL.search(title):
+        return False
+    # 「【节目】六周年纪念直播」在 ICS 中只有房主乃琳，节目标签不能丢。
+    return bool(ANNIVERSARY.search(category) or ANNIVERSARY_TITLE.match(name)
+                or ANNIVERSARY_TITLE.match(label) or ANNIVERSARY_TITLE.match(title))
 
 
 def _room(url: str) -> str:
@@ -24,9 +51,9 @@ def _room(url: str) -> str:
 
 
 def is_jiaran(event: dict) -> bool:
-    """优先按参加成员筛选。标题、动态链接中的人名不代表参演。"""
+    """收录嘉然及团体节目，标题或动态链接中提到嘉然不代表参演。"""
     name = event.get("name") or ""
-    if DIANA.search(name):
+    if DIANA.search(name) or team_event(event):
         return True
     if any(member in name for member in MEMBERS) or GROUP.search(name + event.get("tag", "")):
         return False
@@ -39,7 +66,7 @@ def is_jiaran(event: dict) -> bool:
 
 def is_group(event: dict) -> bool:
     name = event.get("name", "")
-    return bool(GROUP.search(name + event.get("tag", ""))) or any(
+    return team_event(event) or bool(GROUP.search(name + event.get("tag", ""))) or any(
         member != "嘉然" and member in name for member in MEMBERS
     )
 
@@ -64,7 +91,7 @@ def _fields(block: str) -> dict:
     return fields
 
 
-def _details(summary: str, description: str) -> tuple[str, str, str]:
+def _details(summary: str, description: str) -> dict:
     # 例如「【突击】嘉然突击: 【突击】三角洲亲子游！」和「【单人日常】嘉然直播」。
     tag_match = re.match(r"^【([^】]+)】\s*", summary)
     raw_tag = tag_match[1] if tag_match else ""
@@ -89,7 +116,8 @@ def _details(summary: str, description: str) -> tuple[str, str, str]:
     title = title.strip().removeprefix(f"【{raw_tag}】").removeprefix(f"【{tag}】").strip()
     if not title and tag == "日常":
         title = "日常直播"
-    return tag, name, " ".join(title.split()) or f"{tag}直播"
+    return dict(tag=tag, name=name, title=" ".join(title.split()) or f"{tag}直播",
+                program=label, category=raw_tag, source_type=category.strip() if pipe else "")
 
 
 def parse_ics(text: str) -> list[dict]:
@@ -110,7 +138,7 @@ def parse_ics(text: str) -> list[dict]:
                 dt += timedelta(hours=8)
         except ValueError:
             continue
-        tag, name, title = _details(fields["SUMMARY"], fields.get("DESCRIPTION", ""))
-        events[uid] = dict(uid=uid, time=dt.strftime(TIME_FORMAT), tag=tag,
-                           name=name, title=title, url=fields.get("URL", ""))
+        details = _details(fields["SUMMARY"], fields.get("DESCRIPTION", ""))
+        events[uid] = dict(uid=uid, time=dt.strftime(TIME_FORMAT),
+                           url=fields.get("URL", ""), **details)
     return sorted(events.values(), key=lambda ev: ev["time"])
