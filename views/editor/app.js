@@ -174,7 +174,7 @@ function renderDay() {
   $("events").replaceChildren(...day.events.map(renderEvent));
   $("empty").hidden = day.events.length > 0;
   $("bannerRow").hidden = !day.events.length;
-  $("add").disabled = day.events.length >= 8;
+  $("add").disabled = day.events.filter(ev => !ev.uid).length >= 8 || day.events.length >= 24;
   for (const key of ["style", "label", "note", "banner"]) {
     $(key).value = day[key];
     $(key).oninput = () => {
@@ -214,7 +214,7 @@ async function update(action) {
   if (action !== "automatic" && invalid()) return toast(invalid());
   const range = $("range").textContent;
   if (action === "apply" && !await confirmAction("应用到机器人？",
-    range + " 的 /日程表 将使用当前手动稿，自动更新仍会保留在缓存中。不会立即向群聊发送消息。")) return;
+    range + " 的 /日程表 会保留你的修改和删除，查询时补入新场次、更新未改动的字段。/枝江日程 仍显示全员自动日历。")) return;
   if (action === "automatic" && !await confirmAction("恢复自动日程？",
     range + " 的 /日程表 将切回自动日历，已保存的草稿会保留。")) return;
   const result = await bridge.apiPost("editor/update",
@@ -228,12 +228,11 @@ async function update(action) {
 }
 
 async function importCalendar() {
-  if (!await confirmAction("导入这周的自动日程？", "导入将替换编辑区的内容。已保存的草稿和机器人暂时不变。")) return;
-  const data = await bridge.apiPost("editor/refresh", {week:plan.week});
-  if (!data.plan.days.some(day => day.events.length) &&
-      !await confirmAction("未找到该周日程", "是否用空白周表替换编辑区？")) return;
+  if (invalid()) return toast(invalid());
+  if (!await confirmAction("同步这周的自动日程？", "保留手动修改和删除，补入新场次并更新未改动的字段。同步后可在预览中检查。")) return;
+  const data = await bridge.apiPost("editor/refresh", {week:plan.week, plan});
   openPlan(data.plan, true);
-  toast("已导入，可继续编辑");
+  toast("已同步，可继续编辑");
 }
 
 async function download() {
@@ -263,7 +262,7 @@ function bind(id, action) {
 
 $("add").onclick = () => {
   const items = plan.days[selected].events;
-  if (items.length >= 8) return;
+  if ($("add").disabled) return;
   items.push({time:"19:00", title:"", kind:"solo", tag:"日常", room:"嘉然直播"});
   renderDay();
   changed();

@@ -1,4 +1,4 @@
-"""嘉然周表。坐标按 1280 × 804 设计，实际以两倍分辨率输出。"""
+"""嘉然与枝江周表。坐标按 1280 × 804 设计，实际以两倍分辨率输出。"""
 
 import os
 import re
@@ -9,7 +9,7 @@ from tempfile import NamedTemporaryFile
 
 from PIL import Image, ImageChops, ImageDraw, ImageFilter, ImageFont, ImageOps
 
-from .jiaran_schedule import ROOM, TIME_FORMAT, is_group, is_jiaran, room_label
+from .jiaran_schedule import MEMBERS, ROOM, TIME_FORMAT, cast_label, is_group, is_jiaran, room_host, room_label
 
 ASSETS = Path(__file__).parent
 S = 2
@@ -20,6 +20,19 @@ PLUM = "#553448"
 PINK = ("#f6acc4", "#ffedf4", "#a72852", "#ffc7d9")
 PURPLE = ("#c9b6f5", "#f4efff", "#59347e", "#d8c7ff")
 ORANGE = ("#ff9900", "#fff3e0", "#723c00", "#ffca77")
+# https://asoul.love/calendar/latest 桌面浅色版：主色、说明底色、说明文字、主色上的文字。
+# 说明底色 = 20% 主色 + 80% #FAFCFC，说明文字 = 55% 主色，按 sRGB 通道四舍五入。
+ROOM_COLORS = {
+    "嘉然": ("#E799B0", "#F6E8ED", "#7F5461", "#301720"),
+    "贝拉": ("#DB7D74", "#F4E3E1", "#784540", "#301720"),
+    "乃琳": ("#576690", "#D9DEE6", "#30384F", "#FFFFFF"),
+    "心宜": ("#C93773", "#F0D5E1", "#6F1E3F", "#FFFFFF"),
+    "思诺": ("#7252C0", "#DFDAF0", "#3F2D6A", "#FFFFFF"),
+    "向晚": ("#9AC8E2", "#E7F2F7", "#556E7C", "#301720"),
+    "": ("#A33B0D", "#E9D5CC", "#5A2007", "#FFFFFF"),
+}
+TEAM_HEADER = 362
+TEAM_FOOTER = 58
 # 配色、短句按星期固定，避免刷新时随机跳变。
 NOTES = (
     ("grid", "小然也要充充电"),
@@ -138,6 +151,99 @@ def backdrop(height, second_row):
     visible.putalpha(ImageChops.multiply(alpha, fade_y.resize(visible.size)))
     bg.alpha_composite(visible, box(left, top))
     return bg
+
+
+def team_backdrop(height):
+    """三人官图延伸至日程底部，标题靠左，日程从人脸下方开始。"""
+    size = box(WIDTH, height)
+    base = Image.new("RGBA", size, "#41131d")
+    try:
+        with Image.open(ASSETS / "zhijiang_stage.png") as source:
+            art = source.convert("RGB")
+    except OSError:
+        return base
+    # 用舞台下半部延续幕布、灯光和裙摆的色调，给场次较少的日期留出纹理。
+    stage = art.crop((0, int(art.height * .46), art.width, art.height))
+    stage = stage.resize((480, max(1, (height-250)//3)), Image.Resampling.LANCZOS)
+    stage = stage.filter(ImageFilter.GaussianBlur(3.5)).convert("RGBA")
+    fade = Image.linear_gradient("L").point(lambda v: min(100, v * 2))
+    stage.putalpha(fade.resize(stage.size))
+    base.alpha_composite(stage.resize(box(WIDTH, height - 250), Image.Resampling.BICUBIC), box(0, 250))
+    # 让插画固定在顶端，周内多场时只增加下方日程区高度。
+    w = 1040
+    h = round(w * art.height / art.width)
+    art = art.resize(box(w, h), Image.Resampling.LANCZOS)
+    horizontal = Image.linear_gradient("L").rotate(90).point(
+        lambda v: min(255, round(v * 4.2)))
+    vertical = Image.linear_gradient("L").point(
+        lambda v: max(0, min(255, round((206 - v) * 2.5))))
+    mask = ImageChops.multiply(horizontal.resize(art.size), vertical.resize(art.size))
+    base.paste(art, box(WIDTH - w, 0), mask)
+    return base
+
+
+def star(d, x, y, radius, color):
+    r = radius
+    t = r * .28
+    d.polygon(box(x, y-r, x+t, y-t, x+r, y, x+t, y+t, x, y+r,
+                  x-t, y+t, x-r, y, x-t, y-t), fill=color)
+
+
+def team_frame(img, ty, start, days, now, cached):
+    d = ImageDraw.Draw(img)
+    gold = "#ffcd8b"
+    end = start + timedelta(days=6)
+    events = [ev for day in days for ev in day]
+    upcoming = next((ev for ev in events if ev["time"] >= now.strftime(TIME_FORMAT)), None)
+    star(d, 44, 45, 10, gold)
+    ty.text(d, 66, 45, "A-SOUL    /    LIVE", 19, gold, align="left")
+    stroke(d, (238, 45, 363, 45), "#c78a5f")
+    star(d, 372, 45, 5, gold)
+    ty.text(d, 32, 113, "枝江日程表", 66, CREAM, align="left", bold=3)
+    ty.text(d, 36, 184, f"{start:%m.%d}  –  {end:%m.%d}", 34, gold, align="left")
+    stroke(d, (36, 229, 372, 229), "#a46750")
+    if upcoming:
+        stamp = datetime.strptime(upcoming["time"], TIME_FORMAT)
+        day = "今天" if stamp.date() == now.date() else "周" + "一二三四五六日"[stamp.weekday()]
+        host = upcoming["host"]
+        label = host + "直播间" if host else "房间未知"
+        header = f"下一场    {day} {stamp:%H:%M}    ·    {label}"
+        headline = upcoming["title"]
+    else:
+        header = "本周直播"
+        headline = "本周暂无后续安排" if events else "本周暂无直播日程"
+    ty.text(d, 36, 264, header, 20, gold, align="left", limit=390)
+    ty.text(d, 36, 305, ty.wrap(headline, 25, 402, 1)[0], 25, CREAM, align="left")
+
+    bottom = img.height // S - TEAM_FOOTER
+    d.rectangle(box(0, bottom, WIDTH, bottom+TEAM_FOOTER), fill="#2d0b16")
+    stroke(d, (0, bottom, WIDTH, bottom), "#945837")
+    y = bottom + TEAM_FOOTER / 2
+    star(d, 36, y, 8, gold)
+    summary = f"本周共 {len(events)} 场    ·    北京时间"
+    if cached:
+        summary += "    ·    缓存日程"
+    ty.text(d, 56, y, summary, 17, CREAM, align="left")
+    ty.text(d, 1248, y, "枝江全员    /    asoul.love", 17, gold, align="right")
+
+
+def room_legend(img, ty, top):
+    """利用周日右侧的空位显示房主和房间号。"""
+    panel = layer(294, 233)
+    d = ImageDraw.Draw(panel)
+    gold = "#ffcd8b"
+    d.rounded_rectangle(box(0, 0, 293, 232), 13*S, fill="#310d18", outline="#a86744", width=2)
+    for x in (53, 241):
+        star(d, x, 29, 7, gold)
+    ty.text(d, 147, 29, "直播间索引", 21, gold)
+    stroke(d, (16, 55, 278, 55), "#78432f")
+    for i, (host, number) in enumerate(MEMBERS.items()):
+        x, y = 20 + 137*(i % 2), 81 + 54*(i // 2)
+        color, light, _, _ = ROOM_COLORS[host]
+        d.ellipse(box(x, y-7, x+14, y+7), fill=color)
+        ty.text(d, x+23, y, host, 19, CREAM, align="left")
+        ty.text(d, x+23, y+22, number, 14, light, align="left", bold=0)
+    img.alpha_composite(panel, box(961, top+54))
 
 
 def bell(d):
@@ -278,33 +384,49 @@ def live_card(img, ty, x, y, event, compact):
     h = 91 if compact else 162
     tag = event.get("tag") or "日常"
     kind = event.get("kind") or event_kind(event)
-    strip, body, ink, dots = {"interaction": ORANGE, "group": PURPLE, "solo": PINK}[kind]
+    host = event.get("host")
+    if host is not None:
+        strip, body, ink, time_ink = ROOM_COLORS[host]
+    else:
+        strip, body, ink, dots = {"interaction": ORANGE, "group": PURPLE, "solo": PINK}[kind]
+        time_ink = ink
     card = layer(294, h)
     d = ImageDraw.Draw(card)
     d.rounded_rectangle(box(0, 0, 293, h-1), radius=11*S, fill=body)
     d.rounded_rectangle(box(0, 0, 85, h-1), radius=11*S, fill=strip)
     d.rectangle(box(44, 0, 85, h-1), fill=strip)
-    # 半调网点从左上角逐渐放大。
-    for j in range(6, h-4, 7):
-        for i in range(91+(j//7%2)*3, 290, 7):
-            r = .34 + 1.65 * ((i-85)/210 * j/h)**2
-            d.ellipse(box(i-r, j-r, i+r, j+r), fill=dots)
+    if host is None:
+        # 只有嘉然周表使用半调网点，全员表保持枝江站的纯色填充。
+        for j in range(6, h-4, 7):
+            for i in range(91+(j//7%2)*3, 290, 7):
+                r = .34 + 1.65 * ((i-85)/210 * j/h)**2
+                d.ellipse(box(i-r, j-r, i+r, j+r), fill=dots)
     d.rounded_rectangle(box(0, 0, 293, h-1), radius=11*S, outline="#fff6ed", width=S)
-    ty.text(d, 43, h*.5-(17 if compact else 21), event["time"][11:16], 23, ink, limit=76)
+    ty.text(d, 43, h*.5-(17 if compact else 21), event["time"][11:16], 23, time_ink, limit=76)
     cy = h*.5+(18 if compact else 22)
-    hot = tag == "突击"
-    d.rounded_rectangle(box(16, cy-13, 70, cy+13), radius=13*S, fill=ink if hot else CREAM)
-    ty.text(d, 43, cy, tag, 16, CREAM if hot else ink, limit=48)
+    hot = tag == "突击" and host is None
+    badge_fill = body if host is not None else (ink if hot else CREAM)
+    d.rounded_rectangle(box(16, cy-13, 70, cy+13), radius=13*S, fill=badge_fill)
+    badge = tag if host is None else host or "未知"
+    ty.text(d, 43, cy, badge, 16, CREAM if hot else ink, limit=48)
     title = event.get("title") or "嘉然直播"
     sub = event.get("room", "" if kind == "interaction" else room_label(event))
+    if host is not None:
+        if sub.startswith("A-SOUL"):
+            members = [m for m in MEMBERS if m in event.get("name", "")]
+            sub = " × ".join(members) if len(members) > 1 else "A-SOUL 团播"
+        elif sub == host:
+            sub = {"solo": "个人直播", "interaction": "互动", "group": "联动"}[kind]
+        sub = f"{tag}  ·  {sub}"
     size = 22 if compact else 25
     # ICS 的节目名前缀放在单独一行，避免把「直播】」拆到下一行。
-    prefix = re.fullmatch(r"【([^】]{1,8})】\s*(.+)", title)
+    prefix = re.fullmatch(r"【([^】]{1,24})】\s*(.+)", title)
     if prefix:
         size = 17 if compact else 22
         lines = [prefix[1], *ty.wrap(prefix[2], size, 190, 1 if compact else 2)]
     else:
-        while size > (17 if compact else 20) and ty.font(size).getlength(title) > 192*S:
+        width = 190 if host is not None else 192
+        while size > (17 if compact else 20) and ty.font(size).getlength(title) > width*S:
             if ty.font(size).getlength(title) > 220*S and not compact:
                 break
             size -= 1
@@ -312,10 +434,10 @@ def live_card(img, ty, x, y, event, compact):
     gap = size + 5
     mid = h/2 - ((12 if compact else 17) if sub else 0)
     for i, line in enumerate(lines):
-        ty.text(d, 189, mid+(i-(len(lines)-1)/2)*gap, line, size, ink, bold=1)
+        ty.text(d, 189, mid+(i-(len(lines)-1)/2)*gap, line, size, ink, bold=1, limit=194)
     if sub:
         ty.text(d, 189, mid+(len(lines)-1)/2*gap + (25 if compact else 37),
-                sub, 16 if compact else 18, PLUM, limit=185)
+                sub, 16 if compact else 18, ink if host is not None else PLUM, limit=185)
     with_shadow(img, card, x, y, blur=4)
 
 
@@ -325,10 +447,10 @@ def event_kind(ev):
     return "group" if is_group(ev) else "solo"
 
 
-def group_week(events, start):
+def group_week(events, start, *, all_members=False):
     days = [[] for _ in range(7)]
     for ev in events:
-        if not is_jiaran(ev):
+        if not all_members and not is_jiaran(ev):
             continue
         try:
             dt = datetime.strptime(ev["time"], TIME_FORMAT)
@@ -336,17 +458,22 @@ def group_week(events, start):
             continue
         offset = (dt.date() - start.date()).days
         if 0 <= offset < 7:
+            if all_members:
+                title = ev.get("title") or "日常直播"
+                if re.fullmatch(r"(?:嘉然|贝拉|乃琳|心宜|思诺|向晚)直播", title):
+                    title = "日常直播"
+                ev = dict(ev, room=cast_label(ev), title=title, host=room_host(ev))
             days[offset].append(ev)
     for day in days:
         day.sort(key=lambda e: e["time"])
     return days
 
 
-def render_week(events, now, font_path, path, cached=False, *, manual=None):
+def render_week(events, now, font_path, path, cached=False, *, manual=None, all_members=False):
     start = now - timedelta(days=now.weekday())
     options = [{} for _ in range(7)]
     if manual is None:
-        days = group_week(events, start)
+        days = group_week(events, start, all_members=all_members)
     else:
         start = datetime.fromisoformat(manual["week"])
         options = manual["days"]
@@ -356,23 +483,34 @@ def render_week(events, now, font_path, path, cached=False, *, manual=None):
             days.append([dict(ev, time=f"{date} {ev['time']}:00") for ev in config["events"]])
     heights = [ROW_HEIGHT + 97 * max(0, max(map(len, row))-2)
                for row in (days[:4], days[4:])]
-    img = backdrop(154 + sum(heights), 107 + heights[0])
     ty = Type(font_path)
-    message = (manual or {}).get("notice") or notice([ev for day in days for ev in day], now, cached)
-    frame(img, ty, start, message)
+    if all_members:
+        header = TEAM_HEADER
+        img = team_backdrop(header + sum(heights) + TEAM_FOOTER)
+        team_frame(img, ty, start, days, now, cached)
+        room_legend(img, ty, header + heights[0])
+    else:
+        header = 107
+        img = backdrop(154 + sum(heights), header + heights[0])
+        message = (manual or {}).get("notice") or notice(
+            [ev for day in days for ev in day], now, cached)
+        frame(img, ty, start, message)
     for i, entries in enumerate(days):
         day = start + timedelta(days=i)
         x = 26 + (i % 4)*311.5
-        top = 107 + (heights[0] if i >= 4 else 0)
+        top = header + (heights[0] if i >= 4 else 0)
         date_line(img, ty, x, top+37, day, day.date() == now.date())
         if not entries:
-            sticky_note(img, ty, x, top+74, i, day.date() < now.date(), options[i])
+            config = {"note": "等新的直播消息吧"} if all_members else options[i]
+            sticky_note(img, ty, x, top+74, i, day.date() < now.date(), config)
             continue
         first = entries[0]
         if all(ev["time"] < now.strftime(TIME_FORMAT) for ev in entries):
             banner = "今日安排" if day.date() == now.date() else "本日回顾"
         elif len(entries) > 1:
             banner = f"今天有 {len(entries)} 场安排" if day.date() == now.date() else f"这天有 {len(entries)} 场安排"
+        elif all_members:
+            banner = "团体 / 双播" if is_group(first) else first["room"] + "的直播安排"
         elif (first.get("kind") or event_kind(first)) == "group":
             banner = "和小伙伴们一起！"
         elif first.get("tag") == "突击":
@@ -382,7 +520,8 @@ def render_week(events, now, font_path, path, cached=False, *, manual=None):
         ribbon = layer(294, 43)
         d = ImageDraw.Draw(ribbon)
         d.rounded_rectangle(box(0, 0, 293.5, 42), 9*S, fill=(51, 17, 38, 155))
-        ty.text(d, 147, 21, options[i].get("banner") or banner, 19, CREAM, limit=276)
+        custom = options[i].get("banner") or options[i].get("note") or options[i].get("label")
+        ty.text(d, 147, 21, " ".join((custom or banner).split()), 19, CREAM, limit=276)
         img.alpha_composite(ribbon, box(x, top+72))
         for k, ev in enumerate(entries):
             live_card(img, ty, x, top+121+97*k, ev, len(entries) > 1)

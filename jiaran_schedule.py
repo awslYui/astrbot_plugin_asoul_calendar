@@ -9,6 +9,7 @@ TIME_FORMAT = "%Y-%m-%d %H:%M:%S"
 ROOM = "22637261"
 MEMBERS = {"嘉然": ROOM, "贝拉": "22632424", "乃琳": "22625027",
            "心宜": "30849777", "思诺": "30858592", "向晚": "22625025"}
+ROOM_HOSTS = {room: name for name, room in MEMBERS.items()}
 DIANA = re.compile(r"嘉然|\bdiana\b", re.I)
 GROUP = re.compile(r"团播|团体|全员|多人|双人|双播|联动|合播|A-?SOUL", re.I)
 TEAM = re.compile(r"团播|团体|全员|全团|团综|团庆|团周年|全体(?:成员|直播|节目)")
@@ -41,13 +42,21 @@ def team_event(event: dict) -> bool:
 
 
 def _room(url: str) -> str:
+    url = url.strip()
     try:
         parts = urlsplit(url)
     except ValueError:
         return ""
     if parts.hostname == "live.bilibili.com" or url.isdigit():
-        return parts.path.strip("/").split("/")[0]
+        path = parts.path.strip("/").removeprefix("blanc/")
+        number = path.split("/")[0]
+        return number if number.isdigit() else ""
     return ""
+
+
+def room_host(event: dict) -> str:
+    """只按实际房号对应房主，参演名单及活动类型不参与配色。"""
+    return ROOM_HOSTS.get(_room(event.get("url") or ""), "")
 
 
 def is_jiaran(event: dict) -> bool:
@@ -66,18 +75,29 @@ def is_jiaran(event: dict) -> bool:
 
 def is_group(event: dict) -> bool:
     name = event.get("name", "")
-    return team_event(event) or bool(GROUP.search(name + event.get("tag", ""))) or any(
-        member != "嘉然" and member in name for member in MEMBERS
-    )
+    labels = " ".join(event.get(k, "") for k in ("tag", "category", "source_type"))
+    return (team_event(event) or bool(GROUP.search(name + " " + labels))
+            or sum(member in name for member in MEMBERS) > 1)
+
+
+def cast_label(event: dict) -> str:
+    """全员表展示参演人，团队节目同时注明承办直播间。"""
+    name = event.get("name", "").strip()
+    host = room_host(event)
+    if team_event(event):
+        return "A-SOUL" + (f" · {host}直播间" if host else "")
+    members = [member for member in MEMBERS if member in name]
+    if members:
+        return " × ".join(members)
+    return name or host or "枝江"
 
 
 def room_label(event: dict) -> str:
     room = _room(event.get("url") or "")
     if not is_group(event) and room in ("", ROOM):
         return "嘉然直播"
-    for member, number in MEMBERS.items():
-        if number == room:
-            return member + "直播间"
+    if room in ROOM_HOSTS:
+        return ROOM_HOSTS[room] + "直播间"
     return "多人联播" if is_group(event) else "嘉然直播"
 
 
@@ -114,6 +134,8 @@ def _details(summary: str, description: str) -> dict:
     if len(parts) == 1 and not re.fullmatch(r"(?:嘉然|Diana)(?:直播|突击|日常)?", label, re.I):
         title = label
     title = title.strip().removeprefix(f"【{raw_tag}】").removeprefix(f"【{tag}】").strip()
+    if title and ANNIVERSARY.search(label) and label not in title:
+        title = f"【{label}】{title}"
     if not title and tag == "日常":
         title = "日常直播"
     return dict(tag=tag, name=name, title=" ".join(title.split()) or f"{tag}直播",
@@ -138,7 +160,13 @@ def parse_ics(text: str) -> list[dict]:
                 dt += timedelta(hours=8)
         except ValueError:
             continue
-        details = _details(fields["SUMMARY"], fields.get("DESCRIPTION", ""))
+        desc = fields.get("DESCRIPTION", "")
+        details = _details(fields["SUMMARY"], desc)
+        url = fields.get("URL", "")
+        if not _room(url):
+            link = re.search(r"直播间\s*[:：]\s*(https?://live\.bilibili\.com/(?:blanc/)?\d+)\b", desc, re.I)
+            if link:
+                url = link[1]
         events[uid] = dict(uid=uid, time=dt.strftime(TIME_FORMAT),
-                           url=fields.get("URL", ""), **details)
+                           url=url, **details)
     return sorted(events.values(), key=lambda ev: ev["time"])

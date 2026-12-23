@@ -11,7 +11,7 @@ from pathlib import Path
 from types import ModuleType, SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
-from PIL import Image
+from PIL import Image, ImageColor
 
 # 允许在未安装 AstrBot 的开发环境里验证插件入口及其命令返回值。
 ROOT = Path(__file__).resolve().parents[1]
@@ -89,8 +89,10 @@ class SourceTests(unittest.TestCase):
         self.assertEqual(ev["title"], "【六周年纪念直播】好戏开场")
         imported = manual.from_events("2026-12-21", [ev])
         self.assertEqual(imported["days"][5]["events"], [
-            dict(kind="group", title=ev["title"], tag="节目", time="20:00", room="乃琳直播间")
+            dict(uid=ev["uid"], kind="group", title=ev["title"], tag="节目", time="20:00", room="乃琳直播间")
         ])
+        latest, = schedule.parse_ics(ics("【节目】六周年纪念直播: 好戏开场", "节目 | 贝拉 嘉然 乃琳"))
+        self.assertEqual(latest["title"], ev["title"])
 
     def test_team_markers(self):
         for summary, description in [
@@ -115,6 +117,24 @@ class SourceTests(unittest.TestCase):
                 ev, = schedule.parse_ics(ics(summary, "日常 | 乃琳"))
                 self.assertFalse(schedule.is_jiaran(ev))
 
+    def test_room_host_independent_of_members_and_tag(self):
+        for host, number in schedule.MEMBERS.items():
+            for link in (number, f"https://live.bilibili.com/{number}?from=test",
+                         f"https://live.bilibili.com/blanc/{number}/"):
+                with self.subTest(link=link):
+                    self.assertEqual(schedule.room_host(dict(
+                        url=link, name="嘉然 贝拉 乃琳", tag="团播")), host)
+        for link in ("", "https://example.com/22637261", "https://live.bilibili.com/226372610"):
+            self.assertEqual(schedule.room_host(dict(name="嘉然", url=link)), "")
+
+    def test_description_room_fallback_and_url_priority(self):
+        source = ics("【双人节目】游戏厅", r"节目 | 心宜 思诺\n\n直播间：https://live.bilibili.com/30849777")
+        ev, = schedule.parse_ics(source)
+        self.assertEqual(schedule.room_host(ev), "心宜")
+        ev, = schedule.parse_ics(source.replace(
+            "END:VEVENT", "URL:https://live.bilibili.com/30858592\r\nEND:VEVENT"))
+        self.assertEqual(schedule.room_host(ev), "思诺")
+
     def test_invalid_response_and_cancellation(self):
         with self.assertRaises(ValueError):
             schedule.parse_ics("<html>failed</html>")
@@ -132,7 +152,7 @@ class CalendarTests(unittest.TestCase):
         self.p._now_bj = lambda: datetime(2027, 1, 1, 12)
         self.p.font_path = str(ROOT / "msyh.ttf")
         self.p.data_dir = temp.name
-        self.p.cache_path = self.out / "events_cache.json"
+        self.p.cache_path = self.out / "events_all_cache.json"
         self.history = [event("old", "2026-12-27 20:00:00"),
                         event("past", "2026-12-29 20:00:00"),
                         event("other", "2026-12-30 17:00:00", "贝拉"),
@@ -141,9 +161,11 @@ class CalendarTests(unittest.TestCase):
 
     def test_cache_rollover_and_changes(self):
         latest = event("new", "2027-01-02 20:00:00")
-        self.assertEqual(self.p._merge_with_cache([latest]), [self.history[1], latest])
+        self.assertEqual(self.p._merge_with_cache([latest]), [*self.history[1:3], latest])
         moved = event("past", "2026-12-29 20:00:00", "乃琳")
-        self.assertEqual(self.p._merge_with_cache([moved]), [])
+        records = self.p._merge_with_cache([moved])
+        self.assertEqual(records, [moved, self.history[2]])
+        self.assertFalse(any(poster.group_week(records, datetime(2026, 12, 28))))
 
     def test_date_filter_and_reminder(self):
         days = poster.group_week(self.history, datetime(2026, 12, 28))
@@ -160,7 +182,8 @@ class CalendarTests(unittest.TestCase):
 
         with patch.object(plugin, "render_week") as render:
             self.assertEqual(asyncio.run(call()), [str(self.out / "schedule_weekly.png")])
-            self.assertEqual(render.call_args.args[0], [self.history[1], self.history[3]])
+            self.assertEqual(render.call_args.args[0], self.history[1:])
+            self.assertFalse(render.call_args.kwargs["all_members"])
             self.assertTrue(render.call_args.args[-1])
             self.p.cache_path.write_text("null", encoding="utf-8")
             self.assertIn("失败", asyncio.run(call())[0])
@@ -220,7 +243,8 @@ class CalendarTests(unittest.TestCase):
             dict(time="20:00", kind="group", title="团播", room="乃琳直播间", tag="3D"),
             dict(time="18:00", kind="interaction", title="超话", room="", tag="翻牌"),
         ]
-        self.p._fetch_and_cache = AsyncMock(return_value=[])
+        self.p._fetch_and_cache = AsyncMock(return_value=None)
+        self.p.cache_path.write_text("null", encoding="utf-8")
         msg = SimpleNamespace(image_result=str, plain_result=str)
 
         async def call():
@@ -229,13 +253,165 @@ class CalendarTests(unittest.TestCase):
         manual.save_state(self.out, week, "apply", 0, plan)
         with patch.object(plugin, "render_week") as render:
             self.assertEqual(asyncio.run(call()), [str(self.out / "schedule_weekly.png")])
-            self.p._fetch_and_cache.assert_not_awaited()
+            self.p._fetch_and_cache.assert_awaited_once()
             active = render.call_args.kwargs["manual"]
             self.assertEqual(active["days"][0]["events"][0]["time"], "18:00")
             manual.save_state(self.out, week, "automatic", 1)
+            self.p._fetch_and_cache.return_value = []
             asyncio.run(call())
-            self.p._fetch_and_cache.assert_awaited_once()
-            self.assertNotIn("manual", render.call_args.kwargs)
+            self.assertEqual(self.p._fetch_and_cache.await_count, 2)
+            self.assertIsNone(render.call_args.kwargs["manual"])
+
+    def test_full_week_and_individual_cast(self):
+        events = self.history + [
+            event("pair", "2026-12-30 17:00:00", "心宜 思诺", "游戏厅"),
+            event("team", "2027-01-03 19:00:00", "乃琳", "六周年纪念直播"),
+        ]
+        days = poster.group_week(events, datetime(2026, 12, 28), all_members=True)
+        self.assertEqual(list(map(len, days)), [0, 1, 2, 0, 0, 1, 1])
+        self.assertEqual([e["room"] for e in days[2]], ["贝拉", "心宜 × 思诺"])
+        self.assertEqual([poster.event_kind(e) for e in days[2]], ["solo", "group"])
+        self.assertIn("A-SOUL", days[6][0]["room"])
+        self.assertEqual(days[2][0]["host"], "嘉然")  # 边界情况，贝拉在嘉然房间开播。
+        self.assertEqual(days[2][1]["host"], "嘉然")
+        self.assertNotIn("host", events[-1])
+
+    def test_team_colors_match_legend_and_actual_room(self):
+        # 以枝江站的房间主色为基准，不能只比较卡片和图例是否使用同一份常量。
+        site = {"嘉然": "#E799B0", "贝拉": "#DB7D74", "乃琳": "#576690",
+                "心宜": "#C93773", "思诺": "#7252C0", "向晚": "#9AC8E2", "": "#A33B0D"}
+        self.assertEqual(set(site), set(schedule.MEMBERS) | {""})
+        week = datetime(2026, 12, 28)
+        shows = [dict(event(str(i), f"2026-12-28 1{i}:00:00", "嘉然 乃琳", "联动"),
+                      url=number, tag="突击" if i % 2 else "团播")
+                 for i, number in enumerate([*schedule.MEMBERS.values(), "999"])]
+        png = poster.render_week(shows, week, self.p.font_path, None, all_members=True)
+        with Image.open(BytesIO(png)) as image:
+            top = poster.TEAM_HEADER
+            legend = top + poster.ROW_HEIGHT + 97 * (len(shows)-2) + 54
+            for i, host in enumerate([*schedule.MEMBERS, ""]):
+                expected = ImageColor.getrgb(site[host])
+                body = tuple(round(.8 * b + .2 * c) for b, c in zip((250, 252, 252), expected))
+                self.assertEqual(image.getpixel(poster.box(34, top+121+97*i+44)), expected)
+                self.assertEqual(image.getpixel(poster.box(121, top+121+97*i+7)), body)
+                if host:
+                    dot = poster.box(961+27+137*(i % 2), legend+81+54*(i // 2))
+                    self.assertEqual(image.getpixel(dot), expected)
+            self.assertIsNone(image.crop(poster.box(450, 5, 1220, 320)).getcolors(500))
+
+    def test_command_refresh_with_applied_plan_and_separate_full_week(self):
+        week = "2026-12-28"
+        plan = manual.from_events(week, self.history)
+        plan["notice"] = "别忘了来看"
+        plan["days"][5]["events"][0]["title"] = "手写标题"
+        plan["days"][5]["banner"] = "手写寄语"
+        plan["days"][3].update(note="手写便签", style="mint")
+        plan["days"][1]["events"].clear()
+        manual.save_state(self.out, week, "apply", 0, plan)
+        manual.save_state(self.out, week, "save", 1, dict(plan, notice="未应用的草稿"))
+        before = manual.read_state(self.out, week)
+        fresh = [*self.history[1:3], dict(self.history[3], time="2027-01-02 19:30:00",
+                                          tag="3D", title="新标题"),
+                 event("more", "2027-01-02 18:00:00", title="突然加播")]
+        self.p._fetch_and_cache = AsyncMock(return_value=fresh)
+        msg = SimpleNamespace(image_result=str, plain_result=str)
+
+        async def query(command):
+            return [response async for response in command(msg)]
+
+        with patch.object(plugin, "render_week") as render:
+            for _ in range(2):
+                asyncio.run(query(self.p.cmd_weekly))
+                merged = render.call_args.kwargs["manual"]
+                self.assertEqual(merged["notice"], "别忘了来看")
+                self.assertEqual(merged["days"][5]["banner"], "手写寄语")
+                self.assertEqual(merged["days"][3]["note"], "手写便签")
+                self.assertEqual(merged["days"][1]["events"], [])
+                self.assertEqual(merged["days"][2]["events"], [])
+                entries = merged["days"][5]["events"]
+                self.assertEqual([(e["time"], e["title"], e["tag"]) for e in entries],
+                                 [("18:00", "突然加播", "日常"), ("19:30", "手写标题", "3D")])
+            self.assertEqual(asyncio.run(query(self.p.cmd_zhijiang)),
+                             [str(self.out / "schedule_zhijiang.png")])
+            self.assertTrue(render.call_args.kwargs["all_members"])
+            self.assertIsNone(render.call_args.kwargs["manual"])
+            self.assertEqual(render.call_args.args[0], fresh)
+            self.assertEqual(self.p._fetch_and_cache.await_count, 3)
+        self.assertEqual(manual.read_state(self.out, week), before)
+
+    def test_legacy_cache_is_not_all_members(self):
+        self.p.cache_path.rename(self.out / "events_cache.json")
+        self.assertIsNone(self.p._load_cache(all_members=True))
+        self.assertEqual(self.p._load_cache(), self.history[1:])
+        self.assertIn(self.history[1], self.p._merge_with_cache([]))
+        self.p._fetch_and_cache = AsyncMock(return_value=None)
+        msg = SimpleNamespace(image_result=str, plain_result=str)
+        response = asyncio.run(self.p._weekly_result(msg, all_members=True))
+        self.assertIn("获取枝江日程失败", response)
+
+    def test_fetch_cache_and_offline_both_scopes(self):
+        self.p._fetch_lock = asyncio.Lock()
+        self.p.url = "https://asoul.love/calendar.ics"
+        sample = ics("【日常】乃琳直播: 歌回", "日常 | 乃琳", uid="new", start="20270102T130000Z")
+        with patch.object(plugin.httpx, "AsyncClient") as client:
+            get = client.return_value.__aenter__.return_value.get
+            get.return_value = SimpleNamespace(text=sample, raise_for_status=lambda: None)
+            result = asyncio.run(self.p._fetch_and_cache())
+            self.assertEqual([e["name"] for e in result], ["嘉然", "贝拉", "乃琳"])
+            self.assertEqual(self.p._load_cache(all_members=True), result)
+            get.side_effect = plugin.httpx.ConnectError("offline")
+            msg = SimpleNamespace(image_result=str, plain_result=str)
+            plan = manual.from_events("2026-12-28", result)
+            plan["notice"] = "断网也能显示"
+            manual.save_state(self.out, plan["week"], "apply", 0, plan)
+            with patch.object(plugin, "render_week") as render:
+                for full in (True, False):
+                    asyncio.run(self.p._weekly_result(msg, all_members=full))
+                    self.assertEqual(render.call_args.args[0], result)
+                    self.assertTrue(render.call_args.args[-1])
+                    self.assertEqual(render.call_args.kwargs["all_members"], full)
+                    self.assertEqual(render.call_args.kwargs["manual"], None if full else plan)
+
+    def test_same_day_repeated_sync_preserves_new_manual_attributes(self):
+        week = "2026-12-28"
+        plan = manual.from_events(week, self.history)
+        row = plan["days"][5]["events"][0]
+        row.update(time="19:15", tag="特别", room="新房间", kind="group")
+        fresh = [*self.history[1:3], dict(self.history[3], time="2027-01-02 18:30:00", title="预告更新")]
+        updated = manual.merge_plan(plan, fresh)
+        self.assertEqual(updated["days"][5]["events"], [dict(row, title="预告更新")])
+        self.assertEqual(manual.merge_plan(updated, fresh), updated)
+
+    def test_rescheduled_uid_and_missing_rows(self):
+        source = event("20261230-2000-diana@asoul.love", "2026-12-30 20:00:00", title="晚安电台")
+        plan = manual.from_events("2026-12-28", [source])
+        self.assertFalse(any(d["events"] for d in manual.merge_plan(plan, [])["days"]))
+        self.assertEqual(manual.merge_plan(plan, [], keep_missing=True), plan)
+        plan["days"][2]["events"][0]["room"] = "我的直播间"
+        self.assertEqual(manual.merge_plan(plan, []), plan)
+        moved = dict(source, uid="20261231-1900-diana@asoul.love", time="2026-12-31 19:00:00")
+        updated = manual.merge_plan(plan, [moved])
+        self.assertFalse(updated["days"][2]["events"])
+        row, = updated["days"][3]["events"]
+        self.assertEqual((row["room"], row["time"]), ("我的直播间", "19:00"))
+        self.assertEqual(manual.validate(updated), updated)
+        plan["days"][2]["events"].clear()
+        deleted = manual.merge_plan(plan, [moved])
+        self.assertFalse(any(d["events"] for d in deleted["days"]))
+        self.assertEqual(manual.merge_plan(deleted, [moved]), deleted)
+
+    def test_legacy_edits_and_manual_additions_are_not_duplicated(self):
+        week = "2026-12-28"
+        legacy = manual.from_events(week, [self.history[3]])
+        legacy.pop("sources")
+        row = legacy["days"][5]["events"][0]
+        row.pop("uid")
+        row["title"] = "手工预告"
+        legacy = manual.validate(legacy)
+        fresh = [self.history[3], event("extra", self.history[3]["time"], "A-SOUL", "全员加播")]
+        merged = manual.merge_plan(legacy, fresh)
+        self.assertEqual([e["title"] for e in merged["days"][5]["events"]], ["手工预告", "全员加播"])
+        self.assertEqual(manual.merge_plan(merged, fresh), merged)
 
     def test_editor_access_and_unload(self):
         routes = [("/unrelated", lambda: None, ["GET"], "other")]

@@ -11,7 +11,7 @@ from time import monotonic
 
 from PIL import Image
 
-from .manual import Conflict, from_events, monday, read_state, save_state, validate, week_key
+from .manual import Conflict, from_events, merge_plan, monday, read_state, save_state, validate, week_key
 from .weekly_poster import NOTES, render_week
 
 PLUGIN_NAME = "astrbot_plugin_zhijiang_calendar"
@@ -89,16 +89,27 @@ class Editor:
         now = self.plugin._now_bj()
         week = week_key(self.web.request.query.get("week") or monday(now))
         state = read_state(self.plugin.data_dir, week)
-        plan = state["draft"] or from_events(week, self.plugin._load_cache() or [])
+        draft = state["draft"]
+        cached = self.plugin._load_cache()
+        plan = draft or from_events(week, cached or [])
+        if draft and cached is not None and week >= monday(now):
+            plan = merge_plan(draft, cached)
         return dict(plan=plan, today=now.date().isoformat(), revision=state["revision"],
-                    active=state["active"] is not None, applied=state["active"] == plan, notes=NOTES)
+                    active=state["active"] is not None,
+                    applied=state["active"] is not None and state["active"] == draft, notes=NOTES)
 
     @endpoint
     async def refresh(self):
-        week = week_key((await self.payload()).get("week"))
+        data = await self.payload()
+        week = week_key(data.get("week"))
+        plan = validate(data["plan"]) if "plan" in data else None
+        if plan and plan["week"] != week:
+            raise ValueError("草稿周次不匹配")
         events = await self.plugin._fetch_and_cache()
         if events is None:
             raise ValueError("自动日历获取失败，当前编辑内容已保留")
+        if plan:
+            return dict(plan=merge_plan(plan, events, keep_missing=week < monday(self.plugin._now_bj())))
         return dict(plan=from_events(week, events))
 
     @endpoint
