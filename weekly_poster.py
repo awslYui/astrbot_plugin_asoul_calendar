@@ -164,11 +164,14 @@ def team_backdrop(height):
         return base
     # 用舞台下半部延续幕布、灯光和裙摆的色调，给场次较少的日期留出纹理。
     stage = art.crop((0, int(art.height * .46), art.width, art.height))
-    stage = stage.resize((480, max(1, (height-250)//3)), Image.Resampling.LANCZOS)
+    # Scale uniformly and crop the sides on tall weeks. Blur at quarter
+    # resolution with the same aspect ratio as the final background.
+    region = box(WIDTH, height - 250)
+    stage = ImageOps.fit(stage, tuple(round(n / 4) for n in region), Image.Resampling.LANCZOS)
     stage = stage.filter(ImageFilter.GaussianBlur(3.5)).convert("RGBA")
     fade = Image.linear_gradient("L").point(lambda v: min(100, v * 2))
     stage.putalpha(fade.resize(stage.size))
-    base.alpha_composite(stage.resize(box(WIDTH, height - 250), Image.Resampling.BICUBIC), box(0, 250))
+    base.alpha_composite(stage.resize(region, Image.Resampling.BICUBIC), box(0, 250))
     # 让插画固定在顶端，周内多场时只增加下方日程区高度。
     w = 1040
     h = round(w * art.height / art.width)

@@ -276,6 +276,16 @@ class CalendarTests(unittest.TestCase):
         self.assertEqual(days[2][1]["host"], "嘉然")
         self.assertNotIn("host", events[-1])
 
+    def test_stage_crop_tracks_week_height(self):
+        with patch.object(poster.ImageOps, "fit", wraps=poster.ImageOps.fit) as fit:
+            for height in (1070, 1653):
+                bg = poster.team_backdrop(height)
+                self.assertEqual(bg.size, poster.box(poster.WIDTH, height))
+                source, (w, h), _ = fit.call_args.args
+                self.assertGreater(source.width / source.height, w / h)
+                self.assertAlmostEqual(w / h, poster.WIDTH / (height - 250), delta=.003)
+                bg.close()
+
     def test_team_colors_match_legend_and_actual_room(self):
         # 以枝江站的房间主色为基准，不能只比较卡片和图例是否使用同一份常量。
         site = {"嘉然": "#E799B0", "贝拉": "#DB7D74", "乃琳": "#576690",

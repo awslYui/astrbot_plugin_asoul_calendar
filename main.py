@@ -15,7 +15,7 @@ from .manual import merge_plan, monday, read_state
 from .weekly_poster import render_week
 
 
-@register(PLUGIN_NAME, "awslYui", "嘉然与枝江本周日程表", "3.2.2")
+@register(PLUGIN_NAME, "awslYui", "嘉然与枝江本周日程表", "3.2.3")
 class CalendarPlugin(Star):
     def __init__(self, context: Context):
         super().__init__(context)
